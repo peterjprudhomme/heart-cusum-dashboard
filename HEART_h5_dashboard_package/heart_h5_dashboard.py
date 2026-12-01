@@ -276,7 +276,7 @@ with overview_tab:
                 fig_proxy = px.line(
                     proxy, x="quarter", y="newly_observed_pairs", markers=True,
                     title="FAERS HDC Metadata",
-                    labels={"quarter": "Quarter", "newly_observed_pairs": "First observed pairs"})
+                    labels={"quarter": "Quarter", "newly_observed_pairs": "First Alarms"})
                 fig_proxy.update_layout(height=430, xaxis_tickangle=-45)
                 st.plotly_chart(fig_proxy, use_container_width=True)
                 summary_df = summary_df.merge(proxy, on="quarter", how="left")
@@ -346,10 +346,6 @@ with demographics_tab:
         a, b = st.columns(2)
         a.metric("Reports linked to first-alarmed pairs", f"{linked:,}")
         b.metric("Alarmed pairs with linked reports", f"{pair_count:,}")
-        st.caption("Counts describe distinct FAERS report versions associated with at least one "
-                   "ingredient–reaction pair in that pair's first h=5 alarm quarter. "
-                   "A report linked to multiple alarms is counted once, not once per pair. "
-                   "They are not patient-level alarms, adverse-event incidence, or causality estimates.")
 
         quarters_df = query(db_path, """
             SELECT DISTINCT quarter FROM alarm_demographics_summary
