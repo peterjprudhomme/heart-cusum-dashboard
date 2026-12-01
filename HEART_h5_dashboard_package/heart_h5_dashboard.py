@@ -20,7 +20,7 @@ import streamlit as st
 st.set_page_config(page_title="HEART | CUSUM h=5", page_icon="🧬", layout="wide")
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, ttl=60)
 def query(db_path: str, sql: str, params: tuple = ()) -> pd.DataFrame:
     with duckdb.connect(db_path, read_only=True) as conn:
         return conn.execute(sql, list(params)).df()
@@ -41,6 +41,7 @@ def csv_button(frame: pd.DataFrame, label: str, filename: str) -> None:
 
 DEFAULT_DB = os.environ.get("HEART_H5_DB", "data/heart_dashboard_h5.duckdb")
 st.sidebar.title("HEART settings")
+st.sidebar.caption("Dashboard version: metadata-chart-fix-2026-12-01")
 db_path = st.sidebar.text_input("Single dashboard data file", value=DEFAULT_DB)
 if not Path(db_path).is_file():
     st.title("HEART | CUSUM h=5")
@@ -245,17 +246,87 @@ with fda_tab:
         st.caption("Nonalarmed FDA reference pairs are kept as FDA labels only; they are not searchable CUSUM catalog pairs.")
 
 with overview_tab:
-    st.subheader("First CUSUM alarms by quarter")
-    series = query(db_path,"SELECT quarter, first_alarms FROM alarms_by_quarter ORDER BY quarter")
-    fig=px.line(series,x="quarter",y="first_alarms",markers=True,
-                title="New ingredient–reaction pair alarms (h=5)",
-                labels={"quarter":"Quarter","first_alarms":"First alarms"})
-    fig.update_layout(height=440,xaxis_tickangle=-45)
-    st.plotly_chart(fig,use_container_width=True)
-    st.dataframe(series,hide_index=True,use_container_width=True)
-    csv_button(series,"Export quarterly alarm counts","heart_alarms_by_quarter.csv")
-    st.caption("Each pair is counted exactly once, in its FIRST h=5 alarm quarter. "
-               f"The counts sum to {int(series.first_alarms.sum()):,} pairs.")
+    st.subheader("First CUSUM alarms by quarter and FAERS metadata trends")
+    series = query(db_path, "SELECT quarter, first_alarms FROM alarms_by_quarter ORDER BY quarter")
+    names = set(query(db_path, """
+        SELECT table_name FROM information_schema.tables
+        WHERE table_name IN ('hdc_alarms_by_quarter', 'metadata_pair_trends')
+    """).table_name.tolist())
+    has_hdc = 'hdc_alarms_by_quarter' in names
+    has_proxy = 'metadata_pair_trends' in names
+
+    # Intentionally show two panels even if the metadata table was not imported.
+    # The metadata chart is NEVER hidden behind the HDC import branch.
+    left, right = st.columns(2)
+    with left:
+        fig = px.line(series, x="quarter", y="first_alarms", markers=True,
+                      title="Conventional CUSUM: first pair alarms (h=5)",
+                      labels={"quarter": "Quarter", "first_alarms": "First alarms"})
+        fig.update_layout(height=430, xaxis_tickangle=-45)
+        st.plotly_chart(fig, use_container_width=True)
+
+    summary_df = series.copy()
+    with right:
+        if has_proxy:
+            proxy = query(db_path, """SELECT quarter, reported_pairs, newly_observed_pairs
+                                       FROM metadata_pair_trends ORDER BY quarter""")
+            if proxy.empty:
+                st.warning("The metadata_pair_trends table exists but has no rows. Rerun export_meta_pair_trends.py.")
+            else:
+                fig_proxy = px.line(
+                    proxy, x="quarter", y="newly_observed_pairs", markers=True,
+                    title="FAERS HDC Metadata",
+                    labels={"quarter": "Quarter", "newly_observed_pairs": "First observed pairs"})
+                fig_proxy.update_layout(height=430, xaxis_tickangle=-45)
+                st.plotly_chart(fig_proxy, use_container_width=True)
+                summary_df = summary_df.merge(proxy, on="quarter", how="left")
+        else:
+            st.info("FAERS metadata chart not available: the current database does not contain the "
+                    "**metadata_pair_trends** table. Check the database path in the sidebar, then run "
+                    "export_meta_pair_trends.py with `--database` set to that exact path.")
+            st.code(
+                "python HEART_meta_proxy_addon/export_meta_pair_trends.py "
+                "--meta-glob \"data/hdc_files/faers_*_meta.parquet\" "
+                "--database data/heart_dashboard_h5.duckdb "
+                "--output data/faers_metadata_pair_trends.csv",
+                language="powershell",
+            )
+
+    # Genuine HDC alarms remain accessible separately, without masking metadata.
+    if has_hdc:
+        with st.expander("Actual HDC alarms by quarter (if imported)"):
+            hdc_series = query(db_path, """
+                SELECT quarter, hdc_first_alarms, definition, source
+                FROM hdc_alarms_by_quarter ORDER BY quarter
+            """)
+            if not hdc_series.empty:
+                fig_hdc = px.line(hdc_series, x="quarter", y="hdc_first_alarms", markers=True,
+                                  title="HDC first alarms by quarter")
+                st.plotly_chart(fig_hdc, use_container_width=True)
+                st.caption(f"Definition: {hdc_series.definition.iloc[0]}; source: {hdc_series.source.iloc[0]}. "
+                           "HDC record-order and pair-level alarm definitions may differ.")
+                summary_df = summary_df.merge(hdc_series[['quarter', 'hdc_first_alarms']],
+                                               on="quarter", how="left")
+            else:
+                st.info("HDC alarm table exists but is empty.")
+
+    st.dataframe(summary_df, hide_index=True, use_container_width=True)
+    csv_button(summary_df, "Export quarterly series", "heart_quarterly_trends.csv")
+    st.caption("Conventional CUSUM counts each ingredient–reaction pair exactly once in its "
+               "FIRST h=5 alarm quarter. "
+               f"Conventional total: {int(series.first_alarms.sum()):,} pairs.")
+    with st.expander("Data source diagnostics — if the right chart is missing"):
+        st.write("Dashboard version: metadata-chart-fix-2026-12-01")
+        st.write(f"Database selected in sidebar: `{db_path}`")
+        st.write(f"Resolved database path: `{Path(db_path).resolve()}`")
+        st.write("HDC alarm table present:", has_hdc)
+        st.write("FAERS metadata table present:", has_proxy)
+        if has_proxy:
+            st.dataframe(query(db_path, """SELECT * FROM metadata_pair_trends
+                                           ORDER BY quarter LIMIT 5"""),
+                         hide_index=True, use_container_width=True)
+        st.caption("If the version string above is not visible in your running app, "
+                   "Streamlit is running a different or older Python script.")
 
 with st.expander("Methodology and data provenance"):
     metadata = query(db_path,"SELECT key,value FROM metadata ORDER BY key")
