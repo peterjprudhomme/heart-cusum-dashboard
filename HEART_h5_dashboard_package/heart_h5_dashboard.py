@@ -39,6 +39,102 @@ def csv_button(frame: pd.DataFrame, label: str, filename: str) -> None:
                            file_name=filename, mime="text/csv", use_container_width=False)
 
 
+
+# BEGIN HEART_PAIR_DEMOGRAPHICS_ALL_QUARTERS
+
+def render_pair_demographics(db_path: str, pair_id: str) -> None:
+    """Read pre-aggregated, pair-specific FAERS demographics from the dashboard DB."""
+    st.markdown("#### Demographics for this pair — all monitoring quarters")
+    st.caption("All available monitoring quarters, including before and after this pair's first h=5 alarm. "
+               "Counts represent distinct FAERS report versions mentioning this ingredient–reaction pair, "
+               "not demographic-specific CUSUM alarms or individual patients.")
+    existing = query(db_path, """
+        SELECT COUNT(*) AS n FROM information_schema.tables
+        WHERE table_name = 'pair_demographics_summary'
+    """)
+    if int(existing.iloc[0]["n"]) == 0:
+        st.info("Pair-level demographics have not been added to this DuckDB file. "
+                "Run build_pair_demographics_all_quarters.py on a local database copy first.")
+        return
+
+    coverage = query(db_path, """
+        SELECT report_versions, matched_demographic_rows, known_age, known_sex,
+               known_weight, observed_quarters, first_report_quarter, last_report_quarter
+        FROM pair_demographics_coverage WHERE pair_id = ?
+    """, (pair_id,))
+    if coverage.empty:
+        st.info("There are no linked report records for this pair in the supplied monitoring-period source.")
+        return
+    c = coverage.iloc[0]
+    total = int(c.report_versions)
+    t1, t2, t3, t4 = st.columns(4)
+    t1.metric("Report versions", f"{total:,}")
+    t2.metric("Age available", f"{int(c.known_age) / total:.1%}" if total else "—")
+    t3.metric("Sex available", f"{int(c.known_sex) / total:.1%}" if total else "—")
+    t4.metric("Weight available", f"{int(c.known_weight) / total:.1%}" if total else "—")
+    st.caption(f"Reports occurred in {int(c.observed_quarters)} monitored quarters "
+               f"({c.first_report_quarter} through {c.last_report_quarter}). "
+               "One (quarter, primaryid) is counted once for this pair; the same case "
+               "may have multiple reported versions, and a report can mention other pairs.")
+
+    a, b = st.columns([1, 1])
+    with a:
+        view = st.radio("Display", ["Report counts", "Percentage of displayed reports"],
+                        horizontal=True, key="pair_demo_view")
+    with b:
+        include_missing = st.checkbox("Include missing/invalid values", value=False,
+                                      key="pair_demo_include_missing")
+
+    data = query(db_path, """
+        SELECT dimension, category, bin_order, report_count
+        FROM pair_demographics_summary
+        WHERE pair_id = ? ORDER BY dimension, bin_order
+    """, (pair_id,))
+    if data.empty:
+        st.warning("This pair has no demographic distribution in the exported table.")
+        return
+
+    def plot_feature(dimension: str) -> None:
+        part = data[data.dimension == dimension].copy().sort_values("bin_order")
+        known = int(part.loc[part.bin_order < 98, "report_count"].sum())
+        st.caption(f"{dimension}: {known:,} of {total:,} reports have a usable value "
+                   f"({known / total:.1%} coverage)." if total else f"No {dimension.lower()} reports")
+        if not include_missing:
+            part = part[part.bin_order < 98].copy()
+        if part.empty:
+            st.info(f"No usable {dimension.lower()} values for this pair.")
+            return
+        if view == "Report counts":
+            part["value"] = part.report_count
+            ylabel = "FAERS report versions"
+        else:
+            denom = int(part.report_count.sum())
+            part["value"] = part.report_count * 100.0 / denom if denom else 0.0
+            ylabel = "Share of displayed report versions (%)"
+        chart = px.bar(part, x="category", y="value", title=f"{dimension} distribution",
+                       category_orders={"category": part.category.tolist()},
+                       hover_data={"report_count": True},
+                       labels={"category": dimension + " group", "value": ylabel})
+        chart.update_layout(height=345, xaxis_tickangle=-30,
+                            margin={"t": 50, "b": 40})
+        st.plotly_chart(chart, use_container_width=True)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        plot_feature("Age")
+    with c2:
+        plot_feature("Sex")
+    plot_feature("Weight")
+    st.caption("Percentages use only the categories displayed: when missing/invalid values are "
+               "excluded, percentages describe reports with usable values. Age assumed years; "
+               "weight assumed kilograms unless the exporter converted pounds. "
+               "FAERS reports cannot establish adverse-event incidence or causality.")
+    with st.expander("View pair demographic counts / export CSV"):
+        st.dataframe(data, hide_index=True, use_container_width=True)
+        csv_button(data, "Export this pair's demographic counts", "selected_pair_demographics_all_quarters.csv")
+
+# END HEART_PAIR_DEMOGRAPHICS_ALL_QUARTERS
+
 DEFAULT_DB = os.environ.get("HEART_H5_DB", "data/heart_dashboard_h5.duckdb")
 st.sidebar.title("HEART settings")
 st.sidebar.caption("Dashboard version: metadata-chart-fix-2026-12-01")
@@ -165,6 +261,8 @@ with search_tab:
                 st.dataframe(links,hide_index=True,use_container_width=True,
                              column_config={"source_url":st.column_config.LinkColumn("FDA source")})
                 csv_button(links,"Export this pair's FDA links", "selected_pair_fda_links.csv")
+
+            render_pair_demographics(db_path, pair_id)
 
 with fda_tab:
     st.subheader("FDA reference coverage at h=5")
