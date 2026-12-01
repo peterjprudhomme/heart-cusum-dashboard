@@ -74,8 +74,8 @@ st.caption(f"Reference archive: {int(k.total_archive_listings):,} FDA listings i
            f"Scored CUSUM universe: {int(k.total_cusum_scored_pairs):,} pairs; "
            "the searchable catalog intentionally includes **only the h=5 alarmed subset**.")
 
-search_tab, fda_tab, overview_tab = st.tabs([
-    "Search alarmed pairs", "FDA vs CUSUM comparisons", "Alarms by quarter"
+search_tab, fda_tab, overview_tab, demographics_tab = st.tabs([
+    "Search alarmed pairs", "FDA vs CUSUM comparisons", "Alarms by quarter", "Demographics"
 ])
 
 with search_tab:
@@ -327,6 +327,93 @@ with overview_tab:
                          hide_index=True, use_container_width=True)
         st.caption("If the version string above is not visible in your running app, "
                    "Streamlit is running a different or older Python script.")
+
+with demographics_tab:
+    st.subheader("Demographics of reports associated with first h=5 alarms")
+    demo_exists = not query(db_path, """
+        SELECT table_name FROM information_schema.tables
+        WHERE table_name='alarm_demographics_summary'
+    """).empty
+    if not demo_exists:
+        st.info("Demographic aggregates have not been imported into this database. "
+                "Run `build_alarm_demographics.py` locally with case_demographics.parquet and "
+                "the report-to-pair metadata, then push the updated DuckDB file.")
+    else:
+        audit = query(db_path, "SELECT metric, value FROM alarm_demographics_audit")
+        audit_map = dict(zip(audit.metric, audit.value))
+        linked = int(audit_map.get("matched_distinct_quarter_report_ids_with_demographics", "0"))
+        pair_count = int(audit_map.get("alarmed_pairs_linked_to_source", "0"))
+        a, b = st.columns(2)
+        a.metric("Reports linked to first-alarmed pairs", f"{linked:,}")
+        b.metric("Alarmed pairs with linked reports", f"{pair_count:,}")
+        st.caption("Counts describe distinct FAERS report versions associated with at least one "
+                   "ingredient–reaction pair in that pair's first h=5 alarm quarter. "
+                   "A report linked to multiple alarms is counted once, not once per pair. "
+                   "They are not patient-level alarms, adverse-event incidence, or causality estimates.")
+
+        quarters_df = query(db_path, """
+            SELECT DISTINCT quarter FROM alarm_demographics_summary
+            WHERE quarter <> 'All quarters' ORDER BY quarter
+        """)
+        s1, s2, s3 = st.columns([2,1,1])
+        with s1:
+            selected_q = st.selectbox("Quarter", ["All quarters"] + quarters_df.quarter.tolist())
+        with s2:
+            display_mode = st.radio("Values", ["Report counts", "Share of available data (%)"], horizontal=False)
+        with s3:
+            show_unknown = st.checkbox("Include missing/invalid", value=False)
+
+        def demographic_plot(dimension: str):
+            frame = query(db_path, """
+                SELECT category, bin_order, report_count
+                FROM alarm_demographics_summary
+                WHERE quarter=? AND dimension=? ORDER BY bin_order
+            """, (selected_q, dimension))
+            if frame.empty:
+                st.warning(f"No {dimension.lower()} data for this selection.")
+                return
+            known = frame[frame.bin_order < 98].copy()
+            n_all = int(frame.report_count.sum())
+            n_known = int(known.report_count.sum())
+            st.caption(f"{dimension}: {n_known:,} / {n_all:,} ({n_known / n_all:.1%}) reports have a usable value" if n_all else f"No {dimension.lower()} reports")
+            display = frame.copy() if show_unknown else known.copy()
+            if display.empty:
+                st.info("No observations with usable values in this selection.")
+                return
+            categories = display.category.tolist()
+            if display_mode == "Share of available data (%)":
+                denom = int(display.report_count.sum())
+                display["value"] = display.report_count / denom * 100 if denom else 0
+                ytitle = "Share of displayed reports (%)"
+            else:
+                display["value"] = display.report_count
+                ytitle = "FAERS reports"
+            fig = px.bar(display, x="category", y="value",
+                         title=f"{dimension} distribution", category_orders={"category": categories},
+                         hover_data={"report_count": True},
+                         labels={"category": dimension + " group", "value": ytitle})
+            fig.update_layout(height=365, xaxis_tickangle=-35, margin={"t":50,"b":40})
+            st.plotly_chart(fig, use_container_width=True)
+
+        r1, r2 = st.columns(2)
+        with r1:
+            demographic_plot("Age")
+        with r2:
+            demographic_plot("Sex")
+        demographic_plot("Weight")
+        st.caption("Binning assumes age is recorded in years and weight in kilograms "
+                   "(unless converted with the exporter option). Values outside age 0–120 years or "
+                   "weight >0–400 kg are classified as out of range. Missing or invalid records "
+                   "are excluded from the plotted shares unless explicitly included.")
+        with st.expander("Demographic counts and export"):
+            detail = query(db_path, """
+                SELECT dimension, category, report_count
+                FROM alarm_demographics_summary
+                WHERE quarter=? ORDER BY dimension, bin_order
+            """, (selected_q,))
+            st.dataframe(detail, hide_index=True, use_container_width=True)
+            csv_button(detail, "Export selected demographic counts", "heart_alarm_demographics.csv")
+            st.dataframe(audit, hide_index=True, use_container_width=True)
 
 with st.expander("Methodology and data provenance"):
     metadata = query(db_path,"SELECT key,value FROM metadata ORDER BY key")
