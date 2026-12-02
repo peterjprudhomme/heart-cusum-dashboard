@@ -344,11 +344,11 @@ with fda_tab:
         st.caption("Nonalarmed FDA reference pairs are kept as FDA labels only; they are not searchable CUSUM catalog pairs.")
 
 with overview_tab:
-    st.subheader("First CUSUM alarms by quarter and FAERS metadata trends")
+    st.subheader("First CUSUM alarms and first pairs in HDC-flagged reports")
     series = query(db_path, "SELECT quarter, first_alarms FROM alarms_by_quarter ORDER BY quarter")
     names = set(query(db_path, """
         SELECT table_name FROM information_schema.tables
-        WHERE table_name IN ('hdc_alarms_by_quarter', 'metadata_pair_trends')
+        WHERE table_name IN ('hdc_alarms_by_quarter', 'metadata_pair_trends', 'hdc_scored_proxy_by_quarter')
     """).table_name.tolist())
     has_hdc = 'hdc_alarms_by_quarter' in names
     has_proxy = 'metadata_pair_trends' in names
@@ -365,30 +365,43 @@ with overview_tab:
 
     summary_df = series.copy()
     with right:
-        if has_proxy:
-            proxy = query(db_path, """SELECT quarter, reported_pairs, newly_observed_pairs
-                                       FROM metadata_pair_trends ORDER BY quarter""")
-            if proxy.empty:
-                st.warning("The metadata_pair_trends table exists but has no rows. Rerun export_meta_pair_trends.py.")
+        # HDC_SCORED_FIRST_FLAGGED_PAIRS_PROXY_v1
+        if 'hdc_scored_proxy_by_quarter' in names:
+            hdc_proxy = query(db_path, """
+                SELECT quarter, first_flagged_pairs, flagged_reports
+                FROM hdc_scored_proxy_by_quarter ORDER BY quarter
+            """)
+            if hdc_proxy.empty:
+                st.warning("Scored HDC summary is empty. Re-run the importer on the selected database.")
             else:
-                fig_proxy = px.line(
-                    proxy, x="quarter", y="newly_observed_pairs", markers=True,
-                    title="FAERS HDC Metadata",
-                    labels={"quarter": "Quarter", "newly_observed_pairs": "First Alarms"})
-                fig_proxy.update_layout(height=430, xaxis_tickangle=-45)
-                st.plotly_chart(fig_proxy, use_container_width=True)
-                summary_df = summary_df.merge(proxy, on="quarter", how="left")
+                fig_hdc_proxy = px.line(
+                    hdc_proxy, x="quarter", y="first_flagged_pairs", markers=True,
+                    title="HDC-flagged reports",
+                    labels={"quarter": "Quarter",
+                            "first_flagged_pairs": "First alarms"})
+                fig_hdc_proxy.update_layout(height=430, xaxis_tickangle=-45)
+                st.plotly_chart(fig_hdc_proxy, use_container_width=True)
+                # st.caption(
+                #     "Each ingredient–reaction pair is counted once, in the first quarter "
+                #     "(within 2021Q1–2026Q2) it appears in an HDC-flagged report. "
+                #     "The HDC flag applies to a whole report, possibly containing many pairs; "
+                #     "this is NOT a pair-level HDC alarm or a causal attribution. "
+                #     "The y-axis is not directly comparable to conventional CUSUM alarms.")
+                st.caption(f"HDC-flagged report versions across loaded quarters: "
+                           f"{int(hdc_proxy['flagged_reports'].sum()):,}")
+                summary_df = summary_df.merge(hdc_proxy, on="quarter", how="left")
+                proxy_meta = query(db_path, """
+                    SELECT quarters_loaded, complete_monitoring_window, pair_source
+                    FROM hdc_scored_proxy_info
+                """)
+                if not proxy_meta.empty and not bool(proxy_meta.iloc[0].complete_monitoring_window):
+                    st.warning(
+                        f"INCOMPLETE HDC series: only {int(proxy_meta.iloc[0].quarters_loaded)} "
+                        "of 22 quarters loaded. Missing quarters are not zero alarms.")
         else:
-            st.info("FAERS metadata chart not available: the current database does not contain the "
-                    "**metadata_pair_trends** table. Check the database path in the sidebar, then run "
-                    "export_meta_pair_trends.py with `--database` set to that exact path.")
-            st.code(
-                "python HEART_meta_proxy_addon/export_meta_pair_trends.py "
-                "--meta-glob \"data/hdc_files/faers_*_meta.parquet\" "
-                "--database data/heart_dashboard_h5.duckdb "
-                "--output data/faers_metadata_pair_trends.csv",
-                language="powershell",
-            )
+            st.info("Scored HDC pair series not yet imported. Run "
+                    "import_scored_hdc_quarters.py on a COPY of your dashboard database "
+                    "using the quarterly *_vectors_scored.parquet files.")
 
     # Genuine HDC alarms remain accessible separately, without masking metadata.
     if has_hdc:
