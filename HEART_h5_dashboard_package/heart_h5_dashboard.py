@@ -115,7 +115,7 @@ def render_pair_demographics(db_path: str, pair_id: str) -> None:
                        category_orders={"category": part.category.tolist()},
                        hover_data={"report_count": True},
                        labels={"category": dimension + " group", "value": ylabel})
-        chart.update_layout(height=345, xaxis_tickangle=-30,
+        chart.update_layout(height=345, xaxis_tickangle=-90,
                             margin={"t": 50, "b": 40})
         st.plotly_chart(chart, use_container_width=True)
 
@@ -360,7 +360,7 @@ with overview_tab:
         fig = px.line(series, x="quarter", y="first_alarms", markers=True,
                       title="Conventional CUSUM: first pair alarms (h=5)",
                       labels={"quarter": "Quarter", "first_alarms": "First alarms"})
-        fig.update_layout(height=430, xaxis_tickangle=-45)
+        fig.update_layout(height=430, xaxis_tickangle=-90)
         st.plotly_chart(fig, use_container_width=True)
 
     summary_df = series.copy()
@@ -379,7 +379,7 @@ with overview_tab:
                     title="HDC-flagged reports",
                     labels={"quarter": "Quarter",
                             "first_flagged_pairs": "First alarms"})
-                fig_hdc_proxy.update_layout(height=430, xaxis_tickangle=-45)
+                fig_hdc_proxy.update_layout(height=430, xaxis_tickangle=-90)
                 st.plotly_chart(fig_hdc_proxy, use_container_width=True)
                 # st.caption(
                 #     "Each ingredient–reaction pair is counted once, in the first quarter "
@@ -499,7 +499,7 @@ with demographics_tab:
                          title=f"{dimension} distribution", category_orders={"category": categories},
                          hover_data={"report_count": True},
                          labels={"category": dimension + " group", "value": ytitle})
-            fig.update_layout(height=365, xaxis_tickangle=-35, margin={"t":50,"b":40})
+            fig.update_layout(height=365, xaxis_tickangle=-90, margin={"t":50,"b":40})
             st.plotly_chart(fig, use_container_width=True)
 
         r1, r2 = st.columns(2)
